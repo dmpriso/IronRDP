@@ -436,6 +436,8 @@ pub struct ClientConnector {
     pub message_channel_id: Option<u16>,
     cluster_data: Option<gcc::ClientClusterData>,
     load_balance_info: Option<String>,
+    /// Set via [`ClientConnector::without_request_data`].
+    omit_request_data: bool,
     /// X.224 negotiation flags supplied by the server.
     response_flags: nego::ResponseFlags,
     entra_auth: bool,
@@ -489,6 +491,7 @@ impl ClientConnector {
             message_channel_id: None,
             cluster_data: None,
             load_balance_info: None,
+            omit_request_data: false,
             response_flags: nego::ResponseFlags::empty(),
             entra_auth: false,
             server_multitransport_flags: None,
@@ -749,6 +752,18 @@ impl ClientConnector {
         self
     }
 
+    /// Send the initial X.224 Connection Request without cookie or routing token.
+    ///
+    /// By default the request carries [`Config::request_data`], or an `mstshash` cookie with the
+    /// username, or a routing token from [`Self::with_load_balance_info`]. All of them cross the
+    /// network before TLS, so a client connecting through an untrusted intermediary may want to send
+    /// none of them. The username still reaches the server inside TLS (CredSSP, Client Info PDU).
+    #[must_use]
+    pub fn without_request_data(mut self) -> Self {
+        self.omit_request_data = true;
+        self
+    }
+
     /// Send the initial X.224 request with an explicit security protocol set.
     pub fn initiate_with_security_protocol(
         &mut self,
@@ -822,7 +837,9 @@ impl ClientConnector {
             return Err(general_err!("RCG cannot negotiate without CredSSP"));
         }
         let connection_request = nego::ConnectionRequest {
-            nego_data: if self.load_balance_info.is_none() {
+            nego_data: if self.omit_request_data {
+                None
+            } else if self.load_balance_info.is_none() {
                 self.config.request_data.clone().or_else(|| {
                     self.config
                         .credentials
@@ -843,7 +860,8 @@ impl ClientConnector {
 
         debug!(message = ?connection_request, "Send");
 
-        let written = if let Some(load_balance_info) = &self.load_balance_info {
+        let routing_token = self.load_balance_info.as_ref().filter(|_| !self.omit_request_data);
+        let written = if let Some(load_balance_info) = routing_token {
             let request = nego::ConnectionRequestWithOpaqueRoutingToken {
                 request: connection_request,
                 routing_token: nego::OpaqueRoutingToken(load_balance_info.clone()),
