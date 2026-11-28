@@ -212,8 +212,10 @@ struct CachedTile {
 /// output regions that change. The
 /// [`GraphicsPipelineClient`](crate::client::GraphicsPipelineClient) feeds it each
 /// command and drains completed frames via [`drain_output`](Self::drain_output).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Compositor {
+    /// Upper bound on `allocated_bytes`: [`MAX_COMPOSITOR_BYTES`] unless the client set another.
+    max_bytes: usize,
     surfaces: BTreeMap<u16, Surface>,
     cache: BTreeMap<u16, CachedTile>,
     /// Advances on every cache store or paste; orders cache tiles by recency.
@@ -235,13 +237,36 @@ pub(crate) struct Compositor {
     ready_windows: Vec<WindowUpdate>,
 }
 
+impl Default for Compositor {
+    fn default() -> Self {
+        Self::with_max_bytes(MAX_COMPOSITOR_BYTES)
+    }
+}
+
 impl Compositor {
+    /// A compositor holding at most `max_bytes` pixel bytes across surfaces and cache slots.
+    pub(crate) fn with_max_bytes(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            surfaces: BTreeMap::new(),
+            cache: BTreeMap::new(),
+            use_clock: 0,
+            allocated_bytes: 0,
+            output_width: 0,
+            output_height: 0,
+            frame: Vec::new(),
+            ready: Vec::new(),
+            small_bitmap_cache: false,
+            ready_windows: Vec::new(),
+        }
+    }
+
     /// Discard channel pixels while retaining the last announced output extent.
     pub(crate) fn reset_protocol(&mut self) {
         *self = Self {
             output_width: self.output_width,
             output_height: self.output_height,
-            ..Self::default()
+            ..Self::with_max_bytes(self.max_bytes)
         };
     }
 
@@ -319,7 +344,7 @@ impl Compositor {
     /// commands targeting it become no-ops.
     fn charge(&mut self, len: usize) -> bool {
         match self.allocated_bytes.checked_add(len) {
-            Some(total) if total <= MAX_COMPOSITOR_BYTES => {
+            Some(total) if total <= self.max_bytes => {
                 self.allocated_bytes = total;
                 true
             }
@@ -327,7 +352,7 @@ impl Compositor {
                 debug!(
                     len,
                     allocated = self.allocated_bytes,
-                    budget = MAX_COMPOSITOR_BYTES,
+                    budget = self.max_bytes,
                     "compositor allocation refused: budget exhausted"
                 );
                 false

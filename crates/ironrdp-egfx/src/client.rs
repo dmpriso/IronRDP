@@ -554,6 +554,16 @@ impl GraphicsPipelineClient {
         self
     }
 
+    /// Bound the pixel bytes held across every surface and cache slot at `max_bytes`.
+    ///
+    /// The default is 256 MiB. A surface or cache slot that would exceed the bound is not
+    /// allocated, and the commands targeting it paint nothing.
+    #[must_use]
+    pub fn with_max_compositor_bytes(mut self, max_bytes: usize) -> Self {
+        self.compositor = Compositor::with_max_bytes(max_bytes);
+        self
+    }
+
     /// Decode each surface's H.264 with its own decoder, creating them with `factory`.
     ///
     /// A server can encode each surface as an H.264 stream of its own.
