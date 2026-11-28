@@ -1,6 +1,4 @@
-use ironrdp_core::{
-    Decode, DecodeResult, Encode, EncodeResult, ReadCursor, WriteCursor, ensure_fixed_part_size, invalid_field_err,
-};
+use ironrdp_core::{Decode, DecodeResult, Encode, EncodeResult, ReadCursor, WriteCursor, ensure_fixed_part_size};
 use num_derive::FromPrimitive;
 use num_traits::FromPrimitive;
 
@@ -37,8 +35,7 @@ impl<'de> Decode<'de> for ServerSetErrorInfoPdu {
         ensure_fixed_part_size!(in: src);
 
         let error_info = src.read_u32();
-        let error_info = ErrorInfo::from_u32(error_info)
-            .ok_or_else(|| invalid_field_err!("errorInfo", "unexpected info code", in: src))?;
+        let error_info = ErrorInfo::from_u32(error_info).unwrap_or(ErrorInfo::Unknown(error_info));
 
         Ok(Self(error_info))
     }
@@ -51,6 +48,10 @@ pub enum ErrorInfo {
     ProtocolIndependentLicensingCode(ProtocolIndependentLicensingCode),
     ProtocolIndependentConnectionBrokerCode(ProtocolIndependentConnectionBrokerCode),
     RdpSpecificCode(RdpSpecificCode),
+    /// A code none of the lists above defines, such as one added to [MS-RDPBCGR] 2.2.5.1.1 later.
+    ///
+    /// [MS-RDPBCGR]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/
+    Unknown(u32),
 }
 
 impl ErrorInfo {
@@ -66,10 +67,13 @@ impl ErrorInfo {
                 format!("[Protocol independent connection broker error] {}", c.description())
             }
             Self::RdpSpecificCode(c) => format!("[RDP specific code]: {}", c.description()),
+            Self::Unknown(code) => format!("Unknown error info code 0x{code:08x}"),
         }
     }
 
     /// The `errorInfo` code on the wire ([MS-RDPBCGR] 2.2.5.1.1).
+    ///
+    /// [MS-RDPBCGR]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/
     pub fn code(self) -> u32 {
         self.as_u32()
     }
@@ -80,6 +84,7 @@ impl ErrorInfo {
             Self::ProtocolIndependentLicensingCode(c) => c.as_u32(),
             Self::ProtocolIndependentConnectionBrokerCode(c) => c.as_u32(),
             Self::RdpSpecificCode(c) => c.as_u32(),
+            Self::Unknown(code) => code,
         }
     }
 }

@@ -935,3 +935,23 @@ fn set_error_info_during_connection_finalization_carries_the_code() {
         err.kind()
     );
 }
+
+// oracle: spec MS-RDPBCGR §2.2.5.1.1, the code list defines no 0x00000008
+#[test]
+fn set_error_info_with_an_unknown_code_carries_the_raw_code() {
+    let mut seq = ConnectionActivationSequence::new(test_config(), IO_CHANNEL_ID, USER_CHANNEL_ID);
+    let frame = error_info_frame(ErrorInfo::Unknown(0x0000_0008));
+
+    let err = seq
+        .step(&frame, None, &mut WriteBuf::new())
+        .expect_err("a Set Error Info PDU ends the sequence");
+
+    assert!(
+        matches!(
+            err.kind(),
+            ironrdp_connector::ConnectorErrorKind::ServerErrorInfo { code: 0x0000_0008, .. }
+        ),
+        "unexpected error kind: {:?}",
+        err.kind()
+    );
+}
