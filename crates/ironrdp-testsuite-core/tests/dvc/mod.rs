@@ -46,5 +46,6 @@ mod create;
 mod data;
 mod data_compressed;
 mod data_first;
+mod reassembly_bound;
 mod server;
 mod soft_sync;

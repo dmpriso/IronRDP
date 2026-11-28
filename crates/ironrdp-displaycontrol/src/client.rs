@@ -13,6 +13,8 @@ pub struct DisplayControlClient {
     on_capabilities_received: OnCapabilitiesReceived,
     /// The capabilities received from the server, if any.
     capabilities: Option<DisplayControlCapabilities>,
+    /// Set via [`Self::with_max_message_size`].
+    max_message_size: Option<usize>,
 }
 
 impl DisplayControlClient {
@@ -28,7 +30,18 @@ impl DisplayControlClient {
         Self {
             on_capabilities_received: Box::new(callback),
             capabilities: None,
+            max_message_size: None,
         }
+    }
+
+    /// Refuse a reassembled channel message larger than `max_bytes`.
+    ///
+    /// The dynamic channel checks the bound before it keeps a message's fragments, so a server cannot make the client buffer an unbounded message.
+    /// There is no bound by default.
+    #[must_use]
+    pub fn with_max_message_size(mut self, max_bytes: usize) -> Self {
+        self.max_message_size = Some(max_bytes);
+        self
     }
 
     /// Whether the server has sent its capabilities on the open channel, so a monitor layout
@@ -106,6 +119,10 @@ impl DisplayControlClient {
 impl_as_any!(DisplayControlClient);
 
 impl DvcProcessor for DisplayControlClient {
+    fn max_message_size(&self) -> Option<usize> {
+        self.max_message_size
+    }
+
     fn channel_name(&self) -> &str {
         CHANNEL_NAME
     }
