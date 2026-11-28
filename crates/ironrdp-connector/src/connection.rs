@@ -1686,6 +1686,11 @@ impl Sequence for ClientConnector {
                 if self.remote_guard && !self.remote_guard_ready {
                     return Err(general_err!("RCG cannot continue without the live CredSSP context"));
                 }
+                // The server takes the credentials from CredSSP ([MS-RDPBCGR] 5.4.5.2), so the password is not needed
+                // after it: it is not kept for the rest of the connection, and the Client Info PDU carries none.
+                if let crate::Credentials::UsernamePassword { password, .. } = &mut self.config.credentials {
+                    *password = String::new();
+                }
                 (
                     Written::Nothing,
                     ClientConnectorState::BasicSettingsExchangeSendInitial { selected_protocol },
