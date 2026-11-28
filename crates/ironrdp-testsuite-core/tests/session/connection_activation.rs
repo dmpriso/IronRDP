@@ -881,3 +881,25 @@ fn active_processor_processes_the_pdu_after_an_informational_server_redirection(
 
     assert!(matches!(outputs.as_slice(), [ProcessorOutput::DeactivateAll]));
 }
+
+// oracle: spec MS-RDPBCGR §2.2.5.1.1, the code list defines no 0x00000008, and a Set Error Info PDU ends the session with its reason
+#[test]
+fn set_error_info_with_an_unknown_code_surfaces_the_code() {
+    let mut seq = ConnectionActivationSequence::new(test_config(), IO_CHANNEL_ID, USER_CHANNEL_ID);
+    let frame = encode_server_share_control(ShareControlPdu::Data(ShareDataHeader {
+        share_data_pdu: ShareDataPdu::ServerSetErrorInfo(ServerSetErrorInfoPdu(ErrorInfo::Unknown(0x0000_0008))),
+        stream_priority: StreamPriority::Medium,
+        compression_flags: CompressionFlags::empty(),
+        compression_type: CompressionType::K8,
+    }));
+
+    let err = seq
+        .step(&frame, None, &mut WriteBuf::new())
+        .expect_err("a Set Error Info PDU ends the sequence");
+
+    let message = err.to_string();
+    assert!(
+        message.contains("0x00000008"),
+        "the error does not name the code: {message}"
+    );
+}
