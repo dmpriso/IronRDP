@@ -4,6 +4,7 @@ use ironrdp_pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
 
 mod audio_playback;
 mod autodetect;
+mod connection_request;
 mod credssp_auth;
 mod debug_redaction;
 mod display_data;
