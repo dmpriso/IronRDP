@@ -133,18 +133,7 @@ fn assert_svc_oversize(error: &PduError) {
         .expect("decode source")
         .downcast_ref::<DecodeError>()
         .expect("structured decode source");
-    assert!(matches!(
-        source.kind(),
-        DecodeErrorKind::InvalidField {
-            field: "length",
-            reason: "static channel message exceeds configured maximum size",
-            offset: Some(8)
-        }
-    ));
-    assert_eq!(
-        source.kind().to_string(),
-        "invalid `length` at offset 8: static channel message exceeds configured maximum size"
-    );
+    assert!(matches!(source.kind(), DecodeErrorKind::MessageTooLarge { .. }));
 }
 
 #[test]
@@ -234,19 +223,7 @@ fn assert_per_dvc_limit(carrier_limit: Option<usize>) {
             .expect("decode source")
             .downcast_ref::<DecodeError>()
             .expect("DVC decode error");
-        let expected_field = if fragmented {
-            "DataFirstPdu::length"
-        } else {
-            "DataPdu::data"
-        };
-        assert!(matches!(
-            source.kind(),
-            DecodeErrorKind::InvalidField {
-                field,
-                reason: "DVC message exceeds configured maximum size",
-                offset: None
-            } if *field == expected_field
-        ));
+        assert!(matches!(source.kind(), DecodeErrorKind::MessageTooLarge { .. }));
         assert!(calls.lock().expect("backend lock").requests.is_empty());
         assert_eq!(calls.lock().expect("backend lock").closes, 0);
         dispatch_valid_fragments(&mut channel, &calls);

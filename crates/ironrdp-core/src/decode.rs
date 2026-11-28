@@ -104,6 +104,15 @@ pub enum DecodeErrorKind {
         /// `None` when the error has no position in the input stream at all.
         offset: Option<usize>,
     },
+    /// Error when a message exceeds a configured maximum size, so it is refused before it is buffered.
+    ///
+    /// Does not carry an offset: the size is a property of the whole message.
+    MessageTooLarge {
+        /// Size of the message in bytes, as declared or as received so far.
+        size: usize,
+        /// The configured maximum size in bytes.
+        max_size: usize,
+    },
     /// Generic error for other cases.
     ///
     /// Does not carry an offset: producers of this variant typically do not
@@ -147,13 +156,18 @@ impl fmt::Display for DecodeErrorKind {
             Self::UnsupportedValue { name, offset } => {
                 write!(f, "unsupported {name}{at}", at = At(*offset))
             }
+            Self::MessageTooLarge { size, max_size } => {
+                write!(
+                    f,
+                    "message of {size} bytes exceeds configured maximum size of {max_size} bytes"
+                )
+            }
             Self::Other { description } => {
                 write!(f, "other ({description})")
             }
         }
     }
 }
-
 impl NotEnoughBytesErr for DecodeError {
     #[track_caller]
     fn not_enough_bytes(context: &'static str, received: usize, expected: usize, offset: Option<usize>) -> Self {

@@ -85,3 +85,46 @@ fn an_unfragmented_message_past_the_bound_is_refused(
     send(&mut client, DrdynvcDataPdu::Data(DataPdu::new(CHANNEL_ID, vec![0; 9])))
         .expect_err("9 bytes exceed a bound of 8");
 }
+
+fn assert_too_large(error: &ironrdp_pdu::PduError, expected_size: usize, expected_max_size: usize) {
+    use core::error::Error as _;
+
+    let source = error
+        .source()
+        .and_then(|source| source.downcast_ref::<ironrdp_core::DecodeError>())
+        .expect("structured decode error");
+    assert!(
+        matches!(
+            source.kind(),
+            ironrdp_core::DecodeErrorKind::MessageTooLarge { size, max_size }
+                if *size == expected_size && *max_size == expected_max_size
+        ),
+        "expected a message too large, got {:?}",
+        source.kind()
+    );
+}
+
+// oracle: mutant refusing an oversized dynamic channel message with an error a caller cannot tell from malformed input
+#[rstest]
+fn an_oversized_dynamic_channel_message_is_refused_as_too_large(
+    #[values(Channel::GraphicsPipeline, Channel::DisplayControl)] channel: Channel,
+) {
+    let mut client = bounded_channel(channel, 8);
+    let declared = send(
+        &mut client,
+        DrdynvcDataPdu::DataFirst(DataFirstPdu::new(CHANNEL_ID, 9, vec![0; 4])),
+    )
+    .expect_err("declared past the bound");
+    assert_too_large(&declared, 9, 8);
+    let unfragmented = send(&mut client, DrdynvcDataPdu::Data(DataPdu::new(CHANNEL_ID, vec![0; 10])))
+        .expect_err("unfragmented past the bound");
+    assert_too_large(&unfragmented, 10, 8);
+}
+
+// oracle: mutant refusing an oversized DRDYNVC carrier PDU with an error a caller cannot tell from malformed input
+#[test]
+fn an_oversized_drdynvc_carrier_message_is_refused_as_too_large() {
+    let mut client = DrdynvcClient::new().with_max_transport_message_size(6);
+    let error = client.process(&[0; 7]).expect_err("carrier past its bound");
+    assert_too_large(&error, 7, 6);
+}

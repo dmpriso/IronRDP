@@ -66,16 +66,13 @@ fn send(client: &mut DrdynvcClient, pdu: DrdynvcDataPdu) -> PduResult<Vec<SvcMes
 }
 
 fn assert_carrier_error(error: &PduError) {
-    assert!(matches!(
-        error.kind(),
-        PduErrorKind::Other {
-            description: "DRDYNVC carrier message exceeds configured maximum size"
-        }
-    ));
-    assert_eq!(
-        error.kind().to_string(),
-        "other (DRDYNVC carrier message exceeds configured maximum size)"
-    );
+    assert!(matches!(error.kind(), PduErrorKind::Decode));
+    let source = error
+        .source()
+        .expect("decode source")
+        .downcast_ref::<DecodeError>()
+        .expect("structured decode error");
+    assert!(matches!(source.kind(), DecodeErrorKind::MessageTooLarge { .. }));
 }
 
 #[test]
@@ -195,9 +192,9 @@ fn per_dvc_limit_rejects_even_when_carrier_fits() {
     ] {
         let (mut client, messages) = client(Some(16), Some(8));
         assert!(encode_vec(&pdu).expect("encode carrier").len() <= 16);
-        let field = match &pdu {
-            DrdynvcDataPdu::DataFirst(_) => "DataFirstPdu::length",
-            DrdynvcDataPdu::Data(_) => "DataPdu::data",
+        let size = match &pdu {
+            DrdynvcDataPdu::DataFirst(data_first) => usize::try_from(data_first.length()).expect("small length"),
+            DrdynvcDataPdu::Data(data) => data.data().len(),
             _ => panic!("test input must be DataFirst or Data"),
         };
         let error = send(&mut client, pdu).expect_err("per-DVC cap");
@@ -209,8 +206,7 @@ fn per_dvc_limit_rejects_even_when_carrier_fits() {
             .expect("structured decode error");
         assert!(matches!(
             source.kind(),
-            DecodeErrorKind::InvalidField { field: actual, reason: "DVC message exceeds configured maximum size", offset: None }
-                if *actual == field
+            DecodeErrorKind::MessageTooLarge { size: actual, max_size: 8 } if *actual == size
         ));
         assert!(messages.lock().expect("message lock").is_empty());
         assert!(

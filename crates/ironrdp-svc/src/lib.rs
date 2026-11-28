@@ -13,8 +13,8 @@ use std::borrow::Cow;
 
 use bitflags::bitflags;
 use ironrdp_core::{
-    AsAny, DecodeResult, Encode, EncodeResult, ReadCursor, WriteBuf, WriteCursor, assert_obj_safe, decode_cursor,
-    encode_buf,
+    AsAny, DecodeError, DecodeErrorKind, DecodeResult, Encode, EncodeResult, ReadCursor, WriteBuf, WriteCursor,
+    assert_obj_safe, decode_cursor, encode_buf,
 };
 use ironrdp_pdu::gcc::{ChannelDef, ChannelName, ChannelOptions};
 use ironrdp_pdu::rdp::vc::ChannelControlFlags;
@@ -436,15 +436,16 @@ impl ChunkProcessor {
         let first = header.flags.contains(ChannelControlFlags::FLAG_FIRST);
         let last = header.flags.contains(ChannelControlFlags::FLAG_LAST);
 
-        if self
-            .max_message_size
-            .is_some_and(|limit| limit < expected_length || limit < chunk.len())
+        if let Some(max_size) = self.max_message_size
+            && (max_size < expected_length || max_size < chunk.len())
         {
             self.clear_sequence();
-            return Err(ironrdp_core::invalid_field_err!(
-                "length",
-                "static channel message exceeds configured maximum size",
-                in: cursor
+            return Err(DecodeError::new(
+                "static channel message",
+                DecodeErrorKind::MessageTooLarge {
+                    size: expected_length.max(chunk.len()),
+                    max_size,
+                },
             ));
         }
 
@@ -489,12 +490,16 @@ impl ChunkProcessor {
                 in: cursor
             ));
         };
-        if self.max_message_size.is_some_and(|limit| limit < received_length) {
+        if let Some(max_size) = self.max_message_size
+            && max_size < received_length
+        {
             self.clear_sequence();
-            return Err(ironrdp_core::invalid_field_err!(
-                "length",
-                "static channel message exceeds configured maximum size",
-                in: cursor
+            return Err(DecodeError::new(
+                "static channel message",
+                DecodeErrorKind::MessageTooLarge {
+                    size: received_length,
+                    max_size,
+                },
             ));
         }
         if expected_length < received_length {

@@ -375,7 +375,7 @@ fn the_drdynvc_static_channel_is_bounded(#[case] server: fn() -> DrdynvcServer, 
         .process(&first_chunk(bound + 1))
         .expect_err("a message declared over the bound");
     assert!(
-        format!("{error:?}").contains("exceeds configured maximum size"),
+        format!("{error:?}").contains("MessageTooLarge"),
         "refused for another reason: {error:?}"
     );
 }

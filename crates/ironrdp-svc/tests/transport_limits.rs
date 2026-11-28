@@ -9,7 +9,6 @@ use ironrdp_svc::{StaticVirtualChannel, SvcMessage, SvcProcessor};
 const FIRST: u32 = 1;
 const LAST: u32 = 2;
 const COMPRESSED: u32 = 0x0020_0000;
-const OVERSIZE: &str = "static channel message exceeds configured maximum size";
 const EXCEEDS_DECLARED: &str = "channel fragment sequence exceeds its declared length";
 
 #[derive(Debug)]
@@ -106,7 +105,24 @@ fn assert_invalid(error: &PduError, field: &str, reason: &str) {
     );
 }
 
+fn assert_too_large(error: &PduError) {
+    let source = decode_source(error);
+    assert!(
+        matches!(source.kind(), DecodeErrorKind::MessageTooLarge { .. }),
+        "expected a message too large, got {:?}",
+        source.kind()
+    );
+}
+
 fn assert_rejected_and_recovers(frames: &[Vec<u8>], field: &str, reason: &str) {
+    assert_refused_and_recovers(frames, |error| assert_invalid(error, field, reason));
+}
+
+fn assert_too_large_and_recovers(frames: &[Vec<u8>]) {
+    assert_refused_and_recovers(frames, assert_too_large);
+}
+
+fn assert_refused_and_recovers(frames: &[Vec<u8>], check: impl Fn(&PduError)) {
     let mut channel = channel(Some(4));
     for pending in &frames[..frames.len() - 1] {
         assert!(channel.process(pending).expect("pending fragment").is_empty());
@@ -115,7 +131,7 @@ fn assert_rejected_and_recovers(frames: &[Vec<u8>], field: &str, reason: &str) {
     let error = channel
         .process(frames.last().expect("rejected frame"))
         .expect_err("reject");
-    assert_invalid(&error, field, reason);
+    check(&error);
     assert!(messages(&channel).is_empty(), "rejected input must not dispatch");
     assert!(channel.process(&frame(3, FIRST, &[9])).expect("fresh first").is_empty());
     assert!(messages(&channel).is_empty());
@@ -194,25 +210,21 @@ fn fragmented_below_and_at_cap_dispatch_only_on_last() {
 #[test]
 fn advertised_unfragmented_over_cap_rejects_and_recovers() {
     for flags in [0, FIRST | LAST] {
-        assert_rejected_and_recovers(&[frame(5, flags, &[1])], "length", OVERSIZE);
+        assert_too_large_and_recovers(&[frame(5, flags, &[1])]);
     }
 }
 
 #[test]
 fn actual_unfragmented_over_cap_rejects_and_recovers() {
     for flags in [0, FIRST | LAST] {
-        assert_rejected_and_recovers(&[frame(4, flags, &[1, 2, 3, 4, 5])], "length", OVERSIZE);
+        assert_too_large_and_recovers(&[frame(4, flags, &[1, 2, 3, 4, 5])]);
     }
 }
 
 #[test]
 fn advertised_first_over_cap_rejects_and_recovers() {
-    assert_rejected_and_recovers(&[frame(5, FIRST, &[1])], "length", OVERSIZE);
-    assert_rejected_and_recovers(
-        &[frame(4, FIRST, &[0xaa]), frame(5, FIRST, &[0xbb])],
-        "length",
-        OVERSIZE,
-    );
+    assert_too_large_and_recovers(&[frame(5, FIRST, &[1])]);
+    assert_too_large_and_recovers(&[frame(4, FIRST, &[0xaa]), frame(5, FIRST, &[0xbb])]);
 }
 
 #[test]
@@ -222,14 +234,14 @@ fn fragment_overruns_reject_at_each_position_and_recover() {
         vec![frame(4, FIRST, &[1, 2]), frame(4, 0, &[3, 4, 5])],
         vec![frame(4, FIRST, &[1]), frame(4, 0, &[2]), frame(4, LAST, &[3, 4, 5])],
     ] {
-        assert_rejected_and_recovers(&frames, "length", OVERSIZE);
+        assert_too_large_and_recovers(&frames);
     }
 }
 
 #[test]
 fn compressed_advertised_over_cap_rejects_and_recovers() {
     for flags in [0, FIRST, LAST, FIRST | LAST] {
-        assert_rejected_and_recovers(&[frame(5, flags | COMPRESSED, &[1])], "length", OVERSIZE);
+        assert_too_large_and_recovers(&[frame(5, flags | COMPRESSED, &[1])]);
     }
 }
 
@@ -245,36 +257,28 @@ fn compressed_wire_overruns_reject_at_each_position_and_recover() {
             frame(2, LAST | COMPRESSED, &[3, 4, 5]),
         ],
     ] {
-        assert_rejected_and_recovers(&frames, "length", OVERSIZE);
+        assert_too_large_and_recovers(&frames);
     }
 }
 
 #[test]
 fn oversize_declared_continuations_clear_pending_sequence_and_recover() {
     for flags in [0, LAST, COMPRESSED, LAST | COMPRESSED] {
-        assert_rejected_and_recovers(
-            &[frame(4, FIRST, &[0xaa]), frame(5, flags, &[0xbb])],
-            "length",
-            OVERSIZE,
-        );
+        assert_too_large_and_recovers(&[frame(4, FIRST, &[0xaa]), frame(5, flags, &[0xbb])]);
     }
 }
 
 #[test]
 fn far_over_cap_lengths_and_fragments_reject_and_recover() {
     for flags in [0, FIRST, FIRST | LAST, COMPRESSED, FIRST | COMPRESSED] {
-        assert_rejected_and_recovers(&[frame(u32::MAX, flags, &[1])], "length", OVERSIZE);
-        assert_rejected_and_recovers(&[frame(4, flags, &[1; 8])], "length", OVERSIZE);
+        assert_too_large_and_recovers(&[frame(u32::MAX, flags, &[1])]);
+        assert_too_large_and_recovers(&[frame(4, flags, &[1; 8])]);
     }
     // oracle: mutant skipping the cumulative max_message_size check for PACKET_COMPRESSED fragments
-    assert_rejected_and_recovers(
-        &[
-            frame(4, FIRST | COMPRESSED, &[1; 4]),
-            frame(4, LAST | COMPRESSED, &[2; 4]),
-        ],
-        "length",
-        OVERSIZE,
-    );
+    assert_too_large_and_recovers(&[
+        frame(4, FIRST | COMPRESSED, &[1; 4]),
+        frame(4, LAST | COMPRESSED, &[2; 4]),
+    ]);
 }
 
 #[test]
@@ -354,7 +358,7 @@ fn zero_cap_accepts_only_empty_messages() {
         for flags in [0, FIRST, LAST, FIRST | LAST, COMPRESSED, FIRST | COMPRESSED] {
             let mut channel = channel(Some(0));
             let error = channel.process(&frame(length, flags, &data)).expect_err("zero cap");
-            assert_invalid(&error, "length", OVERSIZE);
+            assert_too_large(&error);
             assert!(messages(&channel).is_empty());
             assert!(channel.process(&frame(0, FIRST, &[])).expect("empty first").is_empty());
             assert_reply(channel.process(&frame(0, LAST, &[])).expect("empty last"));
@@ -473,7 +477,7 @@ fn construction_snapshots_limit_in_both_directions() {
                 .expect("captured cap"),
         );
         let error = channel.process(&frame(5, FIRST, &[5])).expect_err("captured rejection");
-        assert_invalid(&error, "length", OVERSIZE);
+        assert_too_large(&error);
         assert_eq!(messages(&channel), [vec![1, 2, 3, 4]]);
         assert!(channel.process(&frame(3, FIRST, &[9])).expect("fresh first").is_empty());
         assert_reply(channel.process(&frame(3, LAST, &[8, 7])).expect("fresh last"));
