@@ -208,6 +208,7 @@ Each is also on a branch of its own, based on upstream's `master`, for a pull re
 | `with_max_message_size` on `GraphicsPipelineClient` and `DisplayControlClient`: their reassembly bound | `pr/dvc-reassembly-bounds` |
 | `DecodeErrorKind::MessageTooLarge`: the refusal of an oversized channel message as an error kind of its own | `pr/message-too-large-kind` |
 | The password cleared once CredSSP is done, and an empty password in the Client Info PDU after it | `pr/clear-password-after-credssp` |
+| `with_max_decompressed_segment_bytes` and `with_max_decompressed_message_bytes` on `GraphicsPipelineClient`: configurable ZGFX decompressed output bounds | `pr/zgfx-output-bound` |
 
 The superagent repository takes the crates from a git submodule at `third_party/IronRDP`; the submodule's commit is the pin.
 
@@ -216,7 +217,7 @@ The superagent repository takes the crates from a git submodule at `third_party/
 1. Add upstream once, for fetching only:
    `git remote add upstream https://github.com/Devolutions/IronRDP.git` and `git remote set-url --push upstream no-push`.
 2. `git fetch upstream`, then on `superagent`: `git merge upstream/master`.
-3. A change upstream has released is dropped at this merge: revert its commit on `superagent`, keeping upstream's version, and remove its row above.
+3. A change upstream has released is dropped at this merge: resolve the merge in favour of upstream's version of it (take theirs in its files), check that no remainder of our commit is left (`git diff upstream/master superagent` shows only the other changes), and remove its row above.
 4. Run IronRDP's checks on the result: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --features helper,__bench --locked -- -D warnings`, `cargo test --workspace --locked`, and the fuzz build, `cargo +nightly fuzz build` in `fuzz/` (as `cargo xtask fuzz run` does on Linux).
 5. Push `superagent` to `origin`.
 6. Rebase each pull request branch that is still open onto `upstream/master` and push it.
