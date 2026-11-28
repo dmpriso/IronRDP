@@ -143,6 +143,7 @@ impl WindowMapping {
     /// lies within the surface, the target is at most `MAX_OUTPUT_DIM` on each edge, and a
     /// full-target window update fits the compositor's memory budget.
     fn new(
+        max_bytes: usize,
         window_id: u64,
         (surface_width, surface_height): (u16, u16),
         (mapped_width, mapped_height): (u32, u32),
@@ -154,7 +155,8 @@ impl WindowMapping {
         let target_height = u16::try_from(target_height).ok()?;
         let within_limits = (1..=surface_width).contains(&mapped_width)
             && (1..=surface_height).contains(&mapped_height)
-            && Compositor::materializable_output_size(u32::from(target_width), u32::from(target_height)).is_some();
+            && Compositor::materializable_output_size(max_bytes, u32::from(target_width), u32::from(target_height))
+                .is_some();
 
         within_limits.then_some(Self {
             window_id,
@@ -212,8 +214,10 @@ struct CachedTile {
 /// output regions that change. The
 /// [`GraphicsPipelineClient`](crate::client::GraphicsPipelineClient) feeds it each
 /// command and drains completed frames via [`drain_output`](Self::drain_output).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Compositor {
+    /// Upper bound on `allocated_bytes`: [`MAX_COMPOSITOR_BYTES`] unless the client set another.
+    max_bytes: usize,
     surfaces: BTreeMap<u16, Surface>,
     cache: BTreeMap<u16, CachedTile>,
     /// Advances on every cache store or paste; orders cache tiles by recency.
@@ -235,28 +239,48 @@ pub(crate) struct Compositor {
     ready_windows: Vec<WindowUpdate>,
 }
 
+impl Default for Compositor {
+    fn default() -> Self {
+        Self::with_max_bytes(MAX_COMPOSITOR_BYTES)
+    }
+}
+
 impl Compositor {
+    /// A compositor holding at most `max_bytes` pixel bytes across surfaces and cache slots.
+    pub(crate) fn with_max_bytes(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            surfaces: BTreeMap::new(),
+            cache: BTreeMap::new(),
+            use_clock: 0,
+            allocated_bytes: 0,
+            output_width: 0,
+            output_height: 0,
+            frame: Vec::new(),
+            ready: Vec::new(),
+            small_bitmap_cache: false,
+            ready_windows: Vec::new(),
+        }
+    }
+
     /// Discard channel pixels while retaining the last announced output extent.
     pub(crate) fn reset_protocol(&mut self) {
         *self = Self {
             output_width: self.output_width,
             output_height: self.output_height,
-            ..Self::default()
+            ..Self::with_max_bytes(self.max_bytes)
         };
     }
 
-    pub(crate) fn materializable_output_size(width: u32, height: u32) -> Option<(u16, u16)> {
+    /// The output size `width` x `height` as it is held, if its pixels fit within `max_bytes`.
+    pub(crate) fn materializable_output_size(max_bytes: usize, width: u32, height: u32) -> Option<(u16, u16)> {
         let width = u16::try_from(width).ok()?;
         let height = u16::try_from(height).ok()?;
         let byte_len = usize::from(width)
             .checked_mul(usize::from(height))?
             .checked_mul(BYTES_PER_PIXEL)?;
 
-        (width != 0
-            && height != 0
-            && width <= MAX_OUTPUT_DIM
-            && height <= MAX_OUTPUT_DIM
-            && byte_len <= MAX_COMPOSITOR_BYTES)
+        (width != 0 && height != 0 && width <= MAX_OUTPUT_DIM && height <= MAX_OUTPUT_DIM && byte_len <= max_bytes)
             .then_some((width, height))
     }
 
@@ -314,12 +338,11 @@ impl Compositor {
 
     /// Reserve `len` pixel bytes, or refuse if that would exceed the budget.
     ///
-    /// Refusing rather than erroring keeps the existing contract for allocations
-    /// the compositor declines: the surface or slot simply does not exist, and
-    /// commands targeting it become no-ops.
+    /// A refused slot does not exist and commands targeting it become no-ops.
+    /// A refused surface is reported to the caller by [`Self::create_surface`].
     fn charge(&mut self, len: usize) -> bool {
         match self.allocated_bytes.checked_add(len) {
-            Some(total) if total <= MAX_COMPOSITOR_BYTES => {
+            Some(total) if total <= self.max_bytes => {
                 self.allocated_bytes = total;
                 true
             }
@@ -327,7 +350,7 @@ impl Compositor {
                 debug!(
                     len,
                     allocated = self.allocated_bytes,
-                    budget = MAX_COMPOSITOR_BYTES,
+                    budget = self.max_bytes,
                     "compositor allocation refused: budget exhausted"
                 );
                 false
@@ -356,7 +379,9 @@ impl Compositor {
     /// Surfaces beyond [`MAX_SURFACE_DIM`] on either edge are skipped rather than
     /// allocated; subsequent commands targeting them become no-ops (the metadata
     /// tracked by the client is unaffected).
-    pub(crate) fn create_surface(&mut self, id: u16, width: u16, height: u16) {
+    ///
+    /// Returns `false` when the canvas would exceed the byte bound, so the caller can refuse the command.
+    pub(crate) fn create_surface(&mut self, id: u16, width: u16, height: u16) -> bool {
         // Release first: `BTreeMap::insert` drops any surface already under this id,
         // so re-creating one must not charge twice for the same slot.
         // A refused re-creation also drops the previous canvas, so its commands become no-ops.
@@ -365,12 +390,12 @@ impl Compositor {
         }
 
         if width == 0 || height == 0 || width > MAX_SURFACE_DIM || height > MAX_SURFACE_DIM {
-            return;
+            return true;
         }
         let len = usize::from(width) * usize::from(height) * BYTES_PER_PIXEL;
 
         if !self.charge(len) {
-            return;
+            return false;
         }
 
         self.surfaces.insert(
@@ -384,6 +409,12 @@ impl Compositor {
                 has_alpha: false,
             },
         );
+        true
+    }
+
+    /// The bound on the pixel bytes held across every surface and cache slot.
+    pub(crate) fn max_bytes(&self) -> usize {
+        self.max_bytes
     }
 
     /// Whether surface `id` has pixels: it was created and not refused.
@@ -447,7 +478,13 @@ impl Compositor {
         let Some(surface) = self.surfaces.get_mut(&id) else {
             return;
         };
-        let Some(window) = WindowMapping::new(window_id, (surface.width, surface.height), mapped, target) else {
+        let Some(window) = WindowMapping::new(
+            self.max_bytes,
+            window_id,
+            (surface.width, surface.height),
+            mapped,
+            target,
+        ) else {
             debug!(
                 id,
                 window_id,
