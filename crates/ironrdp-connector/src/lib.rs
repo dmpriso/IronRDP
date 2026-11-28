@@ -303,6 +303,9 @@ pub struct Config {
     /// Defaults should stay `false`. Enable this only for known-local paths that opt in explicitly
     /// (e.g. `Transport::NamedPipe`).
     pub enable_standard_rdp_security: bool,
+    /// The credentials to log on with.
+    ///
+    /// Once CredSSP is done, the [`ClientConnector`](crate::ClientConnector) clears a password here: the server took it from CredSSP, and the Client Info PDU then carries none.
     pub credentials: Credentials,
     pub domain: Option<String>,
     /// The build number of the client.
