@@ -554,6 +554,17 @@ impl GraphicsPipelineClient {
         self
     }
 
+    /// Bound the pixel bytes held across every surface and cache slot at `max_bytes`.
+    ///
+    /// The default is 256 MiB.
+    /// A `CreateSurface` whose canvas would exceed the bound fails processing with an error, and so does a `ResetGraphics` whose output would.
+    /// A cache slot that would exceed it is not filled, and the commands reading it paint nothing.
+    #[must_use]
+    pub fn with_max_compositor_bytes(mut self, max_bytes: usize) -> Self {
+        self.compositor = Compositor::with_max_bytes(max_bytes);
+        self
+    }
+
     /// Decode each surface's H.264 with its own decoder, creating them with `factory`.
     ///
     /// A server can encode each surface as an H.264 stream of its own.
@@ -758,7 +769,7 @@ impl GraphicsPipelineClient {
                 Ok(vec![])
             }
             GfxPdu::CreateSurface(create) => {
-                self.handle_create_surface(create.surface_id, create.width, create.height, create.pixel_format);
+                self.handle_create_surface(create.surface_id, create.width, create.height, create.pixel_format)?;
                 Ok(vec![])
             }
             GfxPdu::DeleteSurface(delete) => {
@@ -958,7 +969,7 @@ impl GraphicsPipelineClient {
     }
 
     fn handle_reset_graphics(&mut self, width: u32, height: u32) -> PduResult<()> {
-        let output_size = Compositor::materializable_output_size(width, height);
+        let output_size = Compositor::materializable_output_size(self.compositor.max_bytes(), width, height);
 
         // Per spec, ResetGraphics implicitly destroys all surfaces
         self.surfaces.clear();
@@ -999,10 +1010,16 @@ impl GraphicsPipelineClient {
         }
     }
 
-    fn handle_create_surface(&mut self, surface_id: u16, width: u16, height: u16, pixel_format: PixelFormat) {
+    fn handle_create_surface(
+        &mut self,
+        surface_id: u16,
+        width: u16,
+        height: u16,
+        pixel_format: PixelFormat,
+    ) -> PduResult<()> {
         if width == 0 || height == 0 {
             warn!(surface_id, width, height, "Ignoring CreateSurface with zero dimensions");
-            return;
+            return Ok(());
         }
 
         let surface = Surface {
@@ -1015,12 +1032,17 @@ impl GraphicsPipelineClient {
             output_origin_y: 0,
         };
 
-        debug!(surface_id, width, height, ?pixel_format, "Surface created");
         self.end_h264_stream(surface_id);
         self.release_avc444_frame(surface_id);
-        self.compositor.create_surface(surface_id, width, height);
+        if !self.compositor.create_surface(surface_id, width, height) {
+            // The compositor dropped any previous canvas under this id, so its metadata goes too.
+            self.surfaces.remove(&surface_id);
+            return Err(pdu_other_err!("surface exceeds the compositor byte bound"));
+        }
+        debug!(surface_id, width, height, ?pixel_format, "Surface created");
         self.handler.on_surface_created(&surface);
         self.surfaces.insert(surface_id, surface);
+        Ok(())
     }
 
     fn handle_delete_surface(&mut self, surface_id: u16) {
@@ -3592,26 +3614,25 @@ mod tests {
         assert_eq!(client.dropped_updates, 1);
     }
 
-    /// A surface the compositor refused paints nothing, so its Progressive updates aren't decoded into bitmap updates.
+    /// A surface refused for the budget does not exist, so its Progressive updates target an unknown surface and paint nothing.
     // oracle: mutant decoding Progressive for a surface the compositor refused
     #[test]
     fn refused_surface_does_not_decode_progressive() {
         let updates = Arc::new(Mutex::new(Vec::new()));
         let mut client = progressive_client();
         // 16384 x 16384 is 1 GiB of pixel data, past the compositor's budget.
-        client
-            .handle_pdu(GfxPdu::CreateSurface(crate::pdu::CreateSurfacePdu {
-                surface_id: 1,
-                width: 16384,
-                height: 16384,
-                pixel_format: PixelFormat::XRgb,
-            }))
-            .unwrap();
+        let created = client.handle_pdu(GfxPdu::CreateSurface(crate::pdu::CreateSurfacePdu {
+            surface_id: 1,
+            width: 16384,
+            height: 16384,
+            pixel_format: PixelFormat::XRgb,
+        }));
+        assert!(created.is_err(), "a surface past the budget is refused");
         client.handler = Box::new(CapturingHandler {
             updates: Arc::clone(&updates),
             unhandled: Arc::new(Mutex::new(0)),
         });
-        assert!(wire_progressive(&mut client, progressive_tile_stream(0, 0, rect(0, 0, 64, 64), 0)).is_ok());
+        assert!(wire_progressive(&mut client, progressive_tile_stream(0, 0, rect(0, 0, 64, 64), 0)).is_err());
         assert_eq!(client.dropped_updates(), 0);
         assert!(updates.lock().unwrap().is_empty());
     }
@@ -3656,7 +3677,8 @@ mod tests {
                 .unwrap();
         };
         let client = wire_difference_tile_after(|client| {
-            create_surface(client, 16384);
+            // 16385 is past the compositor's 16384-pixel edge limit.
+            create_surface(client, 16385);
             wire_progressive(client, progressive_tile_stream(0, 0, rect(0, 0, 64, 64), 0)).unwrap();
             create_surface(client, 64);
         });

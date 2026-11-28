@@ -528,11 +528,11 @@ fn avc444_on_a_surface_the_compositor_refused_is_dropped() {
         flags: CapabilitiesV107Flags::empty(),
     });
     send(&mut client, &GfxPdu::CapabilitiesConfirm(confirm)).expect("confirm");
-    // A 1 GiB canvas exceeds the compositor budget, so the surface has no pixels.
+    // 16385 is past the compositor's 16384-pixel edge limit, so the surface has no pixels.
     let create = CreateSurfacePdu {
         surface_id: 1,
-        width: 16384,
-        height: 16384,
+        width: 16385,
+        height: 16385,
         pixel_format: PixelFormat::XRgb,
     };
     send(&mut client, &GfxPdu::CreateSurface(create)).expect("create surface");
