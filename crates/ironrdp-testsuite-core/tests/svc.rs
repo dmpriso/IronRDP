@@ -18,7 +18,6 @@ use rstest::rstest;
 const UNFRAGMENTED_MISMATCH: &str = "unfragmented channel data does not match its declared length";
 const EXCEEDS_DECLARED: &str = "channel fragment sequence exceeds its declared length";
 const TERMINAL_MISMATCH: &str = "terminal channel fragment does not match its declared length";
-const EXCEEDS_MAX_SIZE: &str = "static channel message exceeds configured maximum size";
 
 #[derive(Debug)]
 struct RuntimeChannel {
@@ -306,21 +305,9 @@ fn static_channel_without_context_validates_declared_lengths_and_size_limit() {
     expect_invalid_length(&mut channel, b"c", 4, ChannelControlFlags::FLAG_LAST, TERMINAL_MISMATCH);
 
     // oracle: mutant retaining or delivering payload bytes or skipping max_message_size when message_context is None
-    expect_invalid_length(
-        &mut channel,
-        b"12345",
-        5,
-        ChannelControlFlags::empty(),
-        EXCEEDS_MAX_SIZE,
-    );
+    expect_any_too_large(&mut channel, b"12345", 5, ChannelControlFlags::empty());
     expect_discarded(&mut channel, b"12", 2, ChannelControlFlags::FLAG_FIRST);
-    expect_invalid_length(
-        &mut channel,
-        b"345",
-        2,
-        ChannelControlFlags::FLAG_LAST,
-        EXCEEDS_MAX_SIZE,
-    );
+    expect_any_too_large(&mut channel, b"345", 2, ChannelControlFlags::FLAG_LAST);
     assert!(delivered(&channel).is_empty());
 }
 
@@ -377,13 +364,7 @@ fn static_channel_context_change_mid_sequence_validates_lengths_and_size_limit()
     set_context(&mut channel, Some(2));
     expect_discarded(&mut channel, b"1234", 4, ChannelControlFlags::FLAG_FIRST);
     set_context(&mut channel, Some(3));
-    expect_invalid_length(
-        &mut channel,
-        b"56789",
-        4,
-        ChannelControlFlags::FLAG_LAST,
-        EXCEEDS_MAX_SIZE,
-    );
+    expect_any_too_large(&mut channel, b"56789", 4, ChannelControlFlags::FLAG_LAST);
     assert!(delivered(&channel).is_empty());
 }
 
@@ -866,13 +847,7 @@ fn a_message_over_the_limit_in_force_is_refused(
     #[values(limit_then_insert, insert_then_limit)] bounded_set: BoundedSet,
 ) {
     let mut set = bounded_set(set_limit, ContextChannel::new(Some(1), processor_limit));
-    expect_invalid_length(
-        set_channel(&mut set),
-        b"a",
-        16,
-        ChannelControlFlags::FLAG_FIRST,
-        EXCEEDS_MAX_SIZE,
-    );
+    expect_any_too_large(set_channel(&mut set), b"a", 16, ChannelControlFlags::FLAG_FIRST);
 }
 
 // oracle: mutant ignoring a set's message limit for a runtime-defined channel.
@@ -883,12 +858,11 @@ fn a_set_limit_bounds_a_runtime_defined_channel() {
     let key = set
         .insert_dynamic(RuntimeChannel::new("runtime", ChannelOptions::empty()))
         .expect("dynamic key");
-    expect_invalid_length(
+    expect_any_too_large(
         set.get_by_key_mut(key).expect("runtime channel"),
         b"a",
         16,
         ChannelControlFlags::FLAG_FIRST,
-        EXCEEDS_MAX_SIZE,
     );
 }
 
@@ -905,5 +879,56 @@ fn a_processor_limit_takes_precedence_over_the_set_limit(#[case] bounded_set: Bo
         16,
         ChannelControlFlags::FLAG_FIRST | ChannelControlFlags::FLAG_LAST,
         1,
+    );
+}
+
+fn expect_too_large(
+    channel: &mut StaticVirtualChannel,
+    data: &[u8],
+    length: u32,
+    flags: ChannelControlFlags,
+    expected_size: usize,
+    expected_max_size: usize,
+) {
+    let error = channel
+        .process(&channel_chunk(data, length, flags))
+        .expect_err("chunk should exceed the maximum message size");
+    let source = error
+        .source()
+        .and_then(|source| source.downcast_ref::<DecodeError>())
+        .expect("structured decode error");
+    assert!(
+        matches!(
+            source.kind(),
+            DecodeErrorKind::MessageTooLarge { size, max_size }
+                if *size == expected_size && *max_size == expected_max_size
+        ),
+        "expected a message too large, got {:?}",
+        source.kind()
+    );
+}
+
+// oracle: mutant refusing an oversized static channel message with an error a caller cannot tell from malformed input
+#[test]
+fn an_oversized_static_channel_message_is_refused_as_too_large() {
+    let mut channel = StaticVirtualChannel::new(ContextChannel::new(Some(1), Some(4)));
+    // A declared length past the bound is refused at the first fragment.
+    expect_too_large(&mut channel, b"ab", 5, ChannelControlFlags::FLAG_FIRST, 5, 4);
+    // An unfragmented message past the bound.
+    expect_too_large(&mut channel, b"12345", 5, ChannelControlFlags::empty(), 5, 4);
+}
+
+fn expect_any_too_large(channel: &mut StaticVirtualChannel, data: &[u8], length: u32, flags: ChannelControlFlags) {
+    let error = channel
+        .process(&channel_chunk(data, length, flags))
+        .expect_err("chunk should exceed the maximum message size");
+    let source = error
+        .source()
+        .and_then(|source| source.downcast_ref::<DecodeError>())
+        .expect("structured decode error");
+    assert!(
+        matches!(source.kind(), DecodeErrorKind::MessageTooLarge { .. }),
+        "expected a message too large, got {:?}",
+        source.kind()
     );
 }

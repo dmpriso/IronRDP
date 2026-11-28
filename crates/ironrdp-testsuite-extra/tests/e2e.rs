@@ -1842,7 +1842,7 @@ async fn the_server_refuses_a_static_channel_message_over_its_limit() {
                 .clone()
                 .expect("the server reported how the connection ended");
             assert!(
-                error.contains("exceeds configured maximum size"),
+                error.contains("MessageTooLarge"),
                 "the session ended for another reason: {error}"
             );
 

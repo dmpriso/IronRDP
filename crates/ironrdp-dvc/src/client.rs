@@ -729,13 +729,16 @@ impl SvcProcessor for DrdynvcClient {
     }
 
     fn process(&mut self, payload: &[u8]) -> PduResult<Vec<SvcMessage>> {
-        if self
-            .max_transport_message_size
-            .is_some_and(|limit| limit < payload.len())
+        if let Some(max_size) = self.max_transport_message_size
+            && max_size < payload.len()
         {
-            return Err(pdu_other_err!(
-                "DRDYNVC carrier message exceeds configured maximum size"
-            ));
+            return Err(decode_err!(ironrdp_core::DecodeError::new(
+                "DRDYNVC carrier message",
+                ironrdp_core::DecodeErrorKind::MessageTooLarge {
+                    size: payload.len(),
+                    max_size,
+                },
+            )));
         }
         let pdu = decode_dvc_message(payload).map_err(|e| decode_err!(e))?;
         let mut responses = Vec::new();

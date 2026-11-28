@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use core::cmp;
 
 use ironrdp_bulk::rdp8::Rdp8Decompressor;
-use ironrdp_core::{DecodeResult, cast_length, invalid_field_err, other_err};
+use ironrdp_core::{DecodeError, DecodeErrorKind, DecodeResult, cast_length, invalid_field_err, other_err};
 use tracing::error;
 
 use crate::pdu::DrdynvcDataPdu;
@@ -75,13 +75,15 @@ impl CompleteData {
             self.clear();
         }
 
-        if self
-            .max_message_size
-            .is_some_and(|max_message_size| total_data_size > max_message_size)
+        if let Some(max_size) = self.max_message_size
+            && max_size < total_data_size
         {
-            return Err(invalid_field_err!(
+            return Err(DecodeError::new(
                 "DataFirstPdu::length",
-                "DVC message exceeds configured maximum size"
+                DecodeErrorKind::MessageTooLarge {
+                    size: total_data_size,
+                    max_size,
+                },
             ));
         }
 
@@ -104,13 +106,15 @@ impl CompleteData {
     fn process_data_block(&mut self, mut data: Vec<u8>) -> DecodeResult<Option<Vec<u8>>> {
         let Some(total_size) = self.total_size else {
             // message is not fragmented
-            if self
-                .max_message_size
-                .is_some_and(|max_message_size| data.len() > max_message_size)
+            if let Some(max_size) = self.max_message_size
+                && max_size < data.len()
             {
-                return Err(invalid_field_err!(
+                return Err(DecodeError::new(
                     "DataPdu::data",
-                    "DVC message exceeds configured maximum size"
+                    DecodeErrorKind::MessageTooLarge {
+                        size: data.len(),
+                        max_size,
+                    },
                 ));
             }
             return Ok(Some(data));
