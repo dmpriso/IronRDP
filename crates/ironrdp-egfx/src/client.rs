@@ -500,6 +500,8 @@ pub struct GraphicsPipelineClient {
     cache_import_attempted: bool,
     /// Keys of the last `CacheImportOffer`, in offer order, until its reply arrives.
     offered_cache_keys: Option<Vec<u64>>,
+    /// Set via [`Self::with_max_message_size`].
+    max_message_size: Option<usize>,
 }
 
 impl GraphicsPipelineClient {
@@ -537,6 +539,7 @@ impl GraphicsPipelineClient {
             persistent_cache: None,
             cache_import_attempted: false,
             offered_cache_keys: None,
+            max_message_size: None,
         }
     }
 
@@ -551,6 +554,16 @@ impl GraphicsPipelineClient {
     #[must_use]
     pub fn with_persistent_cache(mut self, store: Box<dyn PersistentCacheStore>) -> Self {
         self.persistent_cache = Some(store);
+        self
+    }
+
+    /// Refuse a reassembled channel message larger than `max_bytes`.
+    ///
+    /// The dynamic channel checks the bound before it keeps a message's fragments, so a server cannot make the client buffer an unbounded message.
+    /// There is no bound by default.
+    #[must_use]
+    pub fn with_max_message_size(mut self, max_bytes: usize) -> Self {
+        self.max_message_size = Some(max_bytes);
         self
     }
 
@@ -2070,6 +2083,10 @@ impl GraphicsPipelineClient {
 impl_as_any!(GraphicsPipelineClient);
 
 impl DvcProcessor for GraphicsPipelineClient {
+    fn max_message_size(&self) -> Option<usize> {
+        self.max_message_size
+    }
+
     fn channel_name(&self) -> &str {
         CHANNEL_NAME
     }
