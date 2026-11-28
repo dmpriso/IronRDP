@@ -881,3 +881,57 @@ fn active_processor_processes_the_pdu_after_an_informational_server_redirection(
 
     assert!(matches!(outputs.as_slice(), [ProcessorOutput::DeactivateAll]));
 }
+
+fn error_info_frame(error_info: ErrorInfo) -> Vec<u8> {
+    encode_server_share_control(ShareControlPdu::Data(ShareDataHeader {
+        share_data_pdu: ShareDataPdu::ServerSetErrorInfo(ServerSetErrorInfoPdu(error_info)),
+        stream_priority: StreamPriority::Medium,
+        compression_flags: CompressionFlags::empty(),
+        compression_type: CompressionType::K8,
+    }))
+}
+
+// oracle: spec MS-RDPBCGR §2.2.5.1.1, ERRINFO_LOGOFF_BY_USER is 0x0000000C
+#[test]
+fn set_error_info_during_capabilities_exchange_carries_the_code() {
+    let mut seq = ConnectionActivationSequence::new(test_config(), IO_CHANNEL_ID, USER_CHANNEL_ID);
+    let frame = error_info_frame(ErrorInfo::ProtocolIndependentCode(
+        ProtocolIndependentCode::LogoffByUser,
+    ));
+
+    let err = seq
+        .step(&frame, None, &mut WriteBuf::new())
+        .expect_err("a Set Error Info PDU ends the sequence");
+
+    assert!(
+        matches!(
+            err.kind(),
+            ironrdp_connector::ConnectorErrorKind::ServerErrorInfo { code: 0x0000_000C, .. }
+        ),
+        "unexpected error kind: {:?}",
+        err.kind()
+    );
+}
+
+// oracle: spec MS-RDPBCGR §2.2.5.1.1, ERRINFO_RPC_INITIATED_DISCONNECT is 0x00000001
+#[test]
+fn set_error_info_during_connection_finalization_carries_the_code() {
+    let mut seq = ironrdp_connector::ConnectionFinalizationSequence::new(IO_CHANNEL_ID, USER_CHANNEL_ID, SHARE_ID);
+    seq.state = ironrdp_connector::ConnectionFinalizationState::WaitForResponse;
+    let frame = error_info_frame(ErrorInfo::ProtocolIndependentCode(
+        ProtocolIndependentCode::RpcInitiatedDisconnect,
+    ));
+
+    let err = seq
+        .step(&frame, None, &mut WriteBuf::new())
+        .expect_err("a Set Error Info PDU ends the sequence");
+
+    assert!(
+        matches!(
+            err.kind(),
+            ironrdp_connector::ConnectorErrorKind::ServerErrorInfo { code: 0x0000_0001, .. }
+        ),
+        "unexpected error kind: {:?}",
+        err.kind()
+    );
+}

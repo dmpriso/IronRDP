@@ -754,3 +754,65 @@ fn concatenated_24_byte_cached_pointer_and_deactivate_all_both_reach_active_stag
             .any(|output| matches!(output, ActiveStageOutput::DeactivateAll))
     );
 }
+
+// oracle: spec MS-RDPBCGR §2.2.5.1.1, ERRINFO_IDLE_TIMEOUT is 0x00000003
+#[test]
+fn set_error_info_in_the_active_stage_terminates_with_the_code() {
+    use std::borrow::Cow;
+
+    use ironrdp_core::encode_vec;
+    use ironrdp_pdu::Action;
+    use ironrdp_pdu::mcs::SendDataIndication;
+    use ironrdp_pdu::rdp::client_info::CompressionType;
+    use ironrdp_pdu::rdp::headers::{
+        CompressionFlags, ShareControlHeader, ShareControlPdu, ShareDataHeader, ShareDataPdu, StreamPriority,
+    };
+    use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode, ServerSetErrorInfoPdu};
+    use ironrdp_pdu::x224::X224;
+    use ironrdp_session::{ActiveStageBuilder, ActiveStageOutput, GracefulDisconnectReason};
+    use ironrdp_svc::StaticChannelSet;
+
+    let user_data = encode_vec(&ShareControlHeader {
+        share_control_pdu: ShareControlPdu::Data(ShareDataHeader {
+            share_data_pdu: ShareDataPdu::ServerSetErrorInfo(ServerSetErrorInfoPdu(
+                ErrorInfo::ProtocolIndependentCode(ProtocolIndependentCode::IdleTimeout),
+            )),
+            stream_priority: StreamPriority::Medium,
+            compression_flags: CompressionFlags::empty(),
+            compression_type: CompressionType::K8,
+        }),
+        pdu_source: 1002,
+        share_id: 1,
+    })
+    .expect("encode Set Error Info");
+    let frame = encode_vec(&X224(SendDataIndication {
+        initiator_id: 1002,
+        channel_id: 1003,
+        user_data: Cow::Owned(user_data),
+    }))
+    .expect("encode MCS frame");
+
+    let mut stage = ActiveStageBuilder {
+        static_channels: StaticChannelSet::new(),
+        user_channel_id: 1002,
+        io_channel_id: 1003,
+        message_channel_id: None,
+        share_id: 1,
+        compression_type: None,
+        enable_server_pointer: false,
+        pointer_software_rendering: false,
+    }
+    .build();
+    let mut image = DecodedImage::new(PixelFormat::RgbA32, 64, 64);
+    let outputs = stage
+        .process(&mut image, Action::X224, &frame, None)
+        .expect("a Set Error Info PDU is a graceful disconnect");
+
+    assert!(
+        outputs.iter().any(|output| matches!(
+            output,
+            ActiveStageOutput::Terminate(GracefulDisconnectReason::ServerErrorInfo { code: 0x0000_0003, .. })
+        )),
+        "no termination with the error info code"
+    );
+}

@@ -8,8 +8,8 @@ use ironrdp_pdu::rdp::server_redirection::ServerRedirectionPdu;
 use tracing::{debug, info, warn};
 
 use crate::{
-    Config, ConnectionFinalizationSequence, ConnectorError, ConnectorErrorExt as _, ConnectorResult, DesktopSize,
-    MonotonicInstant, Sequence, State, Written, general_err, reason_err,
+    Config, ConnectionFinalizationSequence, ConnectorError, ConnectorErrorExt as _, ConnectorErrorKind,
+    ConnectorResult, DesktopSize, MonotonicInstant, Sequence, State, Written, general_err, reason_err,
 };
 
 /// The largest desktop width or height accepted from the server's Bitmap capability set.
@@ -244,10 +244,12 @@ impl Sequence for ConnectionActivationSequence {
                             return Ok(Written::Nothing);
                         }
 
-                        return Err(reason_err!(
+                        return Err(ConnectorError::new(
                             "ConnectionActivation::CapabilitiesExchange",
-                            "server ended the session with error info: {}",
-                            error_info.description()
+                            ConnectorErrorKind::ServerErrorInfo {
+                                code: error_info.code(),
+                                description: error_info.description(),
+                            },
                         ));
                     }
 

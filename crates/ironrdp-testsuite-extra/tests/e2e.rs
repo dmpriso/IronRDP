@@ -1078,13 +1078,15 @@ const UNHURRIED_CLOSE: Duration = Duration::from_secs(60);
 #[track_caller]
 fn assert_reason(reason: Option<session::GracefulDisconnectReason>, expected: ErrorInfo) {
     let got = match &reason {
-        Some(session::GracefulDisconnectReason::Other(description)) => Some(description.as_str()),
+        Some(session::GracefulDisconnectReason::ServerErrorInfo { code, description }) => {
+            Some((*code, description.as_str()))
+        }
         _ => None,
     };
     // oracle: property round-trip
     assert_eq!(
         got,
-        Some(expected.description().as_str()),
+        Some((expected.code(), expected.description().as_str())),
         "the client did not get the reason, it got {reason:?}"
     );
 }
