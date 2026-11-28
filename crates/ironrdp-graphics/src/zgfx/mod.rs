@@ -25,7 +25,8 @@ use crate::utils::Bits;
 /// Sliding window size shared by compressor and decompressor.
 pub(crate) const HISTORY_SIZE: usize = 2_500_000;
 
-/// Ceiling on the decompressed output of a single ZGFX segment.
+/// Default ceiling on the decompressed output of a single ZGFX segment;
+/// [`Decompressor::with_max_segment_bytes`] sets another.
 ///
 /// This is a resource limit, not a wire requirement. A match-copy chain can
 /// expand a few bytes of input into unbounded output, so the decompressor needs
@@ -51,7 +52,8 @@ pub(crate) const HISTORY_SIZE: usize = 2_500_000;
 /// a spec requirement.
 pub(crate) const MAX_DECOMPRESSED_PER_SEGMENT: usize = 64 * 1024 * 1024;
 
-/// Ceiling on the total decompressed output of a single multipart ZGFX message.
+/// Default ceiling on the total decompressed output of a single ZGFX message;
+/// [`Decompressor::with_max_message_bytes`] sets another.
 ///
 /// Each segment is already bounded by [`MAX_DECOMPRESSED_PER_SEGMENT`], but
 /// summing enough small segments could otherwise drive the aggregate up to
@@ -68,27 +70,69 @@ pub(crate) const MAX_DECOMPRESSED_TOTAL: usize = 256 * 1024 * 1024;
 
 pub struct Decompressor {
     history: FixedCircularBuffer,
+    max_segment_bytes: usize,
+    max_message_bytes: usize,
 }
 
 impl Decompressor {
     pub fn new() -> Self {
         Self {
             history: FixedCircularBuffer::new(HISTORY_SIZE),
+            max_segment_bytes: MAX_DECOMPRESSED_PER_SEGMENT,
+            max_message_bytes: MAX_DECOMPRESSED_TOTAL,
         }
+    }
+
+    /// Refuse a segment whose decompressed output would exceed `max_bytes`.
+    ///
+    /// The default is 64 MiB.
+    /// A conforming server sends at most 65,535 uncompressed bytes per segment (MS-RDPEGFX 3.1.9.1.2).
+    #[must_use]
+    pub fn with_max_segment_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_segment_bytes = max_bytes;
+        self
+    }
+
+    /// Refuse a message, single or multipart, whose decompressed output would exceed `max_bytes`.
+    ///
+    /// The default is 256 MiB.
+    /// The output never grows past the bound: a refused message leaves at most `max_bytes` in it.
+    #[must_use]
+    pub fn with_max_message_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_message_bytes = max_bytes;
+        self
     }
 
     pub fn decompress(&mut self, input: &[u8], output: &mut Vec<u8>) -> Result<usize, ZgfxError> {
         let segmented_data = SegmentedDataPdu::from_buffer(input)?;
 
         match segmented_data {
-            SegmentedDataPdu::Single(segment) => self.handle_segment(&segment, output),
+            SegmentedDataPdu::Single(segment) => {
+                let limit = self.max_segment_bytes.min(self.max_message_bytes);
+                self.handle_segment(&segment, output, limit)
+            }
             SegmentedDataPdu::Multipart {
                 uncompressed_size,
                 segments,
             } => {
                 let mut bytes_written = 0;
                 for segment in segments {
-                    let written = self.handle_segment(&segment, output)?;
+                    // Each segment may fill only what is left of the message's budget, whatever the
+                    // sender declares in `uncompressedSize`, so a refused message never leaves more
+                    // than the budget in `output`.
+                    let budget_left = self.max_message_bytes.saturating_sub(bytes_written);
+                    let limit = self.max_segment_bytes.min(budget_left);
+                    let written = match self.handle_segment(&segment, output, limit) {
+                        Err(ZgfxError::SegmentDecompressedSizeExceedsLimit { decompressed, .. })
+                            if limit < self.max_segment_bytes =>
+                        {
+                            return Err(ZgfxError::MultipartTotalExceedsBudget {
+                                written: bytes_written.saturating_add(decompressed),
+                                budget: self.max_message_bytes,
+                            });
+                        }
+                        result => result?,
+                    };
                     bytes_written += written;
 
                     // Early detection: a header declaring uncompressedSize=N but segments
@@ -99,17 +143,6 @@ impl Decompressor {
                         return Err(ZgfxError::MultipartTotalExceedsDeclared {
                             written: bytes_written,
                             declared: uncompressed_size,
-                        });
-                    }
-
-                    // Separate from the check above: uncompressed_size is attacker-controlled,
-                    // so a hostile sender can set it arbitrarily high and still pass that check.
-                    // This bounds the actual aggregate allocation regardless of what the sender
-                    // declares.
-                    if bytes_written > MAX_DECOMPRESSED_TOTAL {
-                        return Err(ZgfxError::MultipartTotalExceedsBudget {
-                            written: bytes_written,
-                            budget: MAX_DECOMPRESSED_TOTAL,
                         });
                     }
                 }
@@ -126,11 +159,22 @@ impl Decompressor {
         }
     }
 
-    fn handle_segment(&mut self, segment: &BulkEncodedData<'_>, output: &mut Vec<u8>) -> Result<usize, ZgfxError> {
+    fn handle_segment(
+        &mut self,
+        segment: &BulkEncodedData<'_>,
+        output: &mut Vec<u8>,
+        limit: usize,
+    ) -> Result<usize, ZgfxError> {
         if !segment.data.is_empty() {
             if segment.compression_flags.contains(CompressionFlags::COMPRESSED) {
-                self.decompress_segment(segment.data, output)
+                self.decompress_segment_within(segment.data, output, limit)
             } else {
+                if segment.data.len() > limit {
+                    return Err(ZgfxError::SegmentDecompressedSizeExceedsLimit {
+                        decompressed: segment.data.len(),
+                        limit,
+                    });
+                }
                 self.history.write_all(segment.data)?;
                 output.extend_from_slice(segment.data);
 
@@ -141,7 +185,17 @@ impl Decompressor {
         }
     }
 
+    #[cfg(test)]
     fn decompress_segment(&mut self, encoded_data: &[u8], output: &mut Vec<u8>) -> Result<usize, ZgfxError> {
+        self.decompress_segment_within(encoded_data, output, self.max_segment_bytes)
+    }
+
+    fn decompress_segment_within(
+        &mut self,
+        encoded_data: &[u8],
+        output: &mut Vec<u8>,
+        limit: usize,
+    ) -> Result<usize, ZgfxError> {
         if encoded_data.is_empty() {
             return Ok(0);
         }
@@ -177,6 +231,14 @@ impl Decompressor {
             // cannot exceed the remaining bit budget.
             let _prefix = bits.split_to(token.prefix.len());
 
+            // A literal adds one byte: refuse it at the limit, before it reaches the output.
+            if bytes_written >= limit && !matches!(token.ty, TokenType::Match { .. }) {
+                return Err(ZgfxError::SegmentDecompressedSizeExceedsLimit {
+                    decompressed: bytes_written.saturating_add(1),
+                    limit,
+                });
+            }
+
             match token.ty {
                 TokenType::NullLiteral => {
                     // The prefix value is encoded with a "0" prefix,
@@ -204,18 +266,20 @@ impl Decompressor {
                     distance_value_size,
                     distance_base,
                 } => {
-                    let max_remaining = MAX_DECOMPRESSED_PER_SEGMENT.checked_sub(bytes_written).ok_or(
-                        ZgfxError::SegmentDecompressedSizeExceedsLimit {
-                            decompressed: bytes_written,
-                            limit: MAX_DECOMPRESSED_PER_SEGMENT,
-                        },
-                    )?;
+                    let max_remaining =
+                        limit
+                            .checked_sub(bytes_written)
+                            .ok_or(ZgfxError::SegmentDecompressedSizeExceedsLimit {
+                                decompressed: bytes_written,
+                                limit,
+                            })?;
                     let written = handle_match(
                         &mut bits,
                         distance_value_size,
                         distance_base,
                         &mut self.history,
                         output,
+                        limit,
                         max_remaining,
                     )?;
                     bytes_written += written;
@@ -226,10 +290,10 @@ impl Decompressor {
             // sum, which is what a hostile stream actually exploits. Catches the
             // cumulative NullLiteral / Literal / Match contribution that could
             // otherwise inflate a small input into a multi-gigabyte allocation.
-            if bytes_written > MAX_DECOMPRESSED_PER_SEGMENT {
+            if bytes_written > limit {
                 return Err(ZgfxError::SegmentDecompressedSizeExceedsLimit {
                     decompressed: bytes_written,
-                    limit: MAX_DECOMPRESSED_PER_SEGMENT,
+                    limit,
                 });
             }
         }
@@ -250,6 +314,7 @@ fn handle_match(
     distance_base: u32,
     history: &mut FixedCircularBuffer,
     output: &mut Vec<u8>,
+    limit: usize,
     max_remaining: usize,
 ) -> Result<usize, ZgfxError> {
     // Each token has been assigned a different base distance
@@ -269,7 +334,7 @@ fn handle_match(
         usize::try_from(full_distance).map_err(|_| ZgfxError::InvalidIntegralConversion("token's full distance"))?;
 
     if distance == 0 {
-        read_unencoded_bytes(bits, history, output, max_remaining)
+        read_unencoded_bytes(bits, history, output, limit, max_remaining)
     } else {
         // Bound the match distance against the history size to prevent the
         // circular buffer's position arithmetic from underflowing on an
@@ -281,7 +346,7 @@ fn handle_match(
                 history_size: HISTORY_SIZE,
             });
         }
-        read_encoded_bytes(bits, distance, history, output, max_remaining)
+        read_encoded_bytes(bits, distance, history, output, limit, max_remaining)
     }
 }
 
@@ -289,6 +354,7 @@ fn read_unencoded_bytes(
     bits: &mut Bits<'_>,
     history: &mut FixedCircularBuffer,
     output: &mut Vec<u8>,
+    limit: usize,
     max_remaining: usize,
 ) -> Result<usize, ZgfxError> {
     // A match distance of zero is a special case,
@@ -303,15 +369,12 @@ fn read_unencoded_bytes(
         .load_be::<usize>();
 
     // Enforce the per-segment cap before any allocation. length is a 15-bit
-    // value (max 32,767) so it can never exceed MAX_DECOMPRESSED_PER_SEGMENT,
-    // but it may exceed max_remaining if the prior tokens already filled most
-    // of the budget.
+    // value (max 32,767), but it may exceed max_remaining if the prior tokens
+    // already filled most of the budget or the configured ceiling is lower.
     if length > max_remaining {
         return Err(ZgfxError::SegmentDecompressedSizeExceedsLimit {
-            decompressed: MAX_DECOMPRESSED_PER_SEGMENT
-                .saturating_sub(max_remaining)
-                .saturating_add(length),
-            limit: MAX_DECOMPRESSED_PER_SEGMENT,
+            decompressed: limit.saturating_sub(max_remaining).saturating_add(length),
+            limit,
         });
     }
 
@@ -350,6 +413,7 @@ fn read_encoded_bytes(
     distance: usize,
     history: &mut FixedCircularBuffer,
     output: &mut Vec<u8>,
+    limit: usize,
     max_remaining: usize,
 ) -> Result<usize, ZgfxError> {
     // A match length prefix follows the token and indicates
@@ -403,10 +467,8 @@ fn read_encoded_bytes(
     // beyond the spec-defined bound.
     if length > max_remaining {
         return Err(ZgfxError::SegmentDecompressedSizeExceedsLimit {
-            decompressed: MAX_DECOMPRESSED_PER_SEGMENT
-                .saturating_sub(max_remaining)
-                .saturating_add(length),
-            limit: MAX_DECOMPRESSED_PER_SEGMENT,
+            decompressed: limit.saturating_sub(max_remaining).saturating_add(length),
+            limit,
         });
     }
 

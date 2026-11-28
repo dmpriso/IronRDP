@@ -554,6 +554,25 @@ impl GraphicsPipelineClient {
         self
     }
 
+    /// Refuse a ZGFX segment whose decompressed output would exceed `max_bytes`.
+    ///
+    /// The default is 64 MiB. A segment past the bound fails processing with an error.
+    #[must_use]
+    pub fn with_max_decompressed_segment_bytes(mut self, max_bytes: usize) -> Self {
+        self.decompressor = self.decompressor.with_max_segment_bytes(max_bytes);
+        self
+    }
+
+    /// Refuse a channel message whose ZGFX-decompressed output would exceed `max_bytes`.
+    ///
+    /// The default is 256 MiB. A message past the bound fails processing with an error, and the decompressed output
+    /// never grows past it.
+    #[must_use]
+    pub fn with_max_decompressed_message_bytes(mut self, max_bytes: usize) -> Self {
+        self.decompressor = self.decompressor.with_max_message_bytes(max_bytes);
+        self
+    }
+
     /// Decode each surface's H.264 with its own decoder, creating them with `factory`.
     ///
     /// A server can encode each surface as an H.264 stream of its own.
