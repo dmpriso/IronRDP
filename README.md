@@ -12,6 +12,11 @@
   <a href="https://matrix.to/#/#IronRDP:matrix.org"><img src="https://img.shields.io/badge/chat-matrix-brightgreen?logo=matrix" alt="Matrix"></a>
 </p>
 
+> [!NOTE]
+> This is the `superagent` branch of the fork `dmpriso/IronRDP`.
+> It is upstream IronRDP ([Devolutions/IronRDP](https://github.com/Devolutions/IronRDP)) plus the changes the superagent web client needs, one commit per change.
+> See [Fork maintenance](#fork-maintenance) for the changes and how the branch follows upstream.
+
 IronRDP is a modular Rust implementation of RDP, the protocol behind Windows Remote Desktop.
 It is not a monolithic client: its composable crates provide PDU codecs, connection and session state machines, virtual channels, and image codecs for native, WebAssembly, and .NET clients, servers, and proxies.
 The continuously fuzzed, `no_std`-compatible core performs no I/O, so applications supply the transport and runtime.
@@ -188,6 +193,34 @@ For RDP protocol work, install the Windows Protocols skill from [awakecoding/ope
 
 - Report bugs in the [issue tracker]
 - Discuss the project in the [Matrix room]
+
+## Fork maintenance
+
+The branch `superagent` of `dmpriso/IronRDP` carries these changes on upstream, one commit each.
+Each is also on a branch of its own, based on upstream's `master`, for a pull request to upstream.
+
+| Change | Pull request branch |
+|---|---|
+| `ClientConnector::without_request_data`: the connection request without cookie or routing token | `pr/connection-request-without-cookie` |
+| `GraphicsPipelineClient::with_max_compositor_bytes`: a configurable compositor byte bound, a surface past it refused with an error | `pr/egfx-compositor-bound` |
+| The server's error info code beside its description, in `ConnectorErrorKind::ServerErrorInfo` and `GracefulDisconnectReason::ServerErrorInfo` | `pr/error-info-code` |
+| `ErrorInfo::Unknown`: unknown error info codes kept as raw codes | `pr/unknown-error-info-codes` |
+| `with_max_message_size` on `GraphicsPipelineClient` and `DisplayControlClient`: their reassembly bound | `pr/dvc-reassembly-bounds` |
+| `DecodeErrorKind::MessageTooLarge`: the refusal of an oversized channel message as an error kind of its own | `pr/message-too-large-kind` |
+| The password cleared once CredSSP is done, and an empty password in the Client Info PDU after it | `pr/clear-password-after-credssp` |
+
+The superagent repository takes the crates from a git submodule at `third_party/IronRDP`; the submodule's commit is the pin.
+
+### Syncing with upstream
+
+1. Add upstream once, for fetching only:
+   `git remote add upstream https://github.com/Devolutions/IronRDP.git` and `git remote set-url --push upstream no-push`.
+2. `git fetch upstream`, then on `superagent`: `git merge upstream/master`.
+3. A change upstream has released is dropped at this merge: revert its commit on `superagent`, keeping upstream's version, and remove its row above.
+4. Run IronRDP's checks on the result: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --features helper,__bench --locked -- -D warnings`, `cargo test --workspace --locked`, and the fuzz build, `cargo +nightly fuzz build` in `fuzz/` (as `cargo xtask fuzz run` does on Linux).
+5. Push `superagent` to `origin`.
+6. Rebase each pull request branch that is still open onto `upstream/master` and push it.
+7. In the superagent repository, move the submodule to the new commit of `superagent`, run its checks (the RDP crates' tests, their `wasm32-unknown-unknown` check, `scripts/check.sh`), and commit the new pointer.
 
 ## License
 
