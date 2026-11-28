@@ -3968,10 +3968,14 @@ mod tests {
             Arc::default(),
             Arc::new(AtomicU64::new(2)),
         ));
-        let description = ErrorInfo::ProtocolIndependentCode(ProtocolIndependentCode::LogoffByUser).description();
+        let info = ErrorInfo::ProtocolIndependentCode(ProtocolIndependentCode::LogoffByUser);
+        let description = info.description();
         output_tx
             .send(ironrdp_client::rdp::RdpOutputEvent::Terminated(Ok(
-                ironrdp_session::GracefulDisconnectReason::Other(description.clone()),
+                ironrdp_session::GracefulDisconnectReason::ServerErrorInfo {
+                    code: info.code(),
+                    description: description.clone(),
+                },
             )))
             .await
             .expect("send graceful termination");
