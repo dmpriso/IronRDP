@@ -898,6 +898,7 @@ fn trace_connection_failure(error: &ConnectorError) {
         ConnectorErrorKind::Decode(_) => "Decode",
         ConnectorErrorKind::Credssp(_) => "CredSsp",
         ConnectorErrorKind::Reason(_) => "Reason",
+        ConnectorErrorKind::ServerErrorInfo { .. } => "ServerErrorInfo",
         ConnectorErrorKind::AccessDenied => "AccessDenied",
         ConnectorErrorKind::General => "General",
         ConnectorErrorKind::Custom => "Custom",
@@ -1071,7 +1072,7 @@ impl DisconnectInfo {
                 description: "The RDP server ended the session.",
                 ..Self::no_info()
             },
-            GracefulDisconnectReason::Other(_) => Self {
+            GracefulDisconnectReason::ServerErrorInfo { .. } | GracefulDisconnectReason::Other(_) => Self {
                 description: "The RDP session ended with an unclassified server reason.",
                 ..Self::no_info()
             },

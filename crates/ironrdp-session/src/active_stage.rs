@@ -1078,7 +1078,10 @@ impl TryFrom<x224::ProcessorOutput> for ActiveStageOutput {
                         mcs::DisconnectReason::UserRequested => GracefulDisconnectReason::UserInitiated,
                         other => GracefulDisconnectReason::Other(other.description().to_owned()),
                     },
-                    x224::DisconnectDescription::ErrorInfo(info) => GracefulDisconnectReason::Other(info.description()),
+                    x224::DisconnectDescription::ErrorInfo(info) => GracefulDisconnectReason::ServerErrorInfo {
+                        code: info.code(),
+                        description: info.description(),
+                    },
                 };
 
                 Ok(Self::Terminate(desc))
@@ -1108,6 +1111,13 @@ impl TryFrom<x224::ProcessorOutput> for ActiveStageOutput {
 pub enum GracefulDisconnectReason {
     UserInitiated,
     ServerInitiated,
+    /// The server sent a Set Error Info PDU ([MS-RDPBCGR] 2.2.5.1.1) before disconnecting.
+    ServerErrorInfo {
+        /// The `errorInfo` code.
+        code: u32,
+        /// IronRDP's description of the code.
+        description: String,
+    },
     Other(String),
 }
 
@@ -1116,6 +1126,7 @@ impl GracefulDisconnectReason {
         match self {
             GracefulDisconnectReason::UserInitiated => "user initiated disconnect".to_owned(),
             GracefulDisconnectReason::ServerInitiated => "server initiated disconnect".to_owned(),
+            GracefulDisconnectReason::ServerErrorInfo { description, .. } => description.clone(),
             GracefulDisconnectReason::Other(description) => description.clone(),
         }
     }

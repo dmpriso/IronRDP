@@ -69,6 +69,11 @@ impl ErrorInfo {
         }
     }
 
+    /// The `errorInfo` code on the wire ([MS-RDPBCGR] 2.2.5.1.1).
+    pub fn code(self) -> u32 {
+        self.as_u32()
+    }
+
     fn as_u32(self) -> u32 {
         match self {
             Self::ProtocolIndependentCode(c) => c.as_u32(),

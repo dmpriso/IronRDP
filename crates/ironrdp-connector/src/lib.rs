@@ -574,6 +574,13 @@ pub enum ConnectorErrorKind {
     Credssp(sspi::Error),
     EntraAuth(u32),
     Reason(String),
+    /// The server ended the connection with a Set Error Info PDU ([MS-RDPBCGR] 2.2.5.1.1).
+    ServerErrorInfo {
+        /// The `errorInfo` code.
+        code: u32,
+        /// IronRDP's description of the code.
+        description: String,
+    },
     AccessDenied,
     General,
     Custom,
@@ -588,6 +595,9 @@ impl fmt::Display for ConnectorErrorKind {
             ConnectorErrorKind::Credssp(_) => write!(f, "CredSSP"),
             ConnectorErrorKind::EntraAuth(code) => write!(f, "Entra authentication failed (HRESULT 0x{code:08x})"),
             ConnectorErrorKind::Reason(description) => write!(f, "reason: {description}"),
+            ConnectorErrorKind::ServerErrorInfo { code, description } => {
+                write!(f, "server error info 0x{code:08x}: {description}")
+            }
             ConnectorErrorKind::AccessDenied => write!(f, "access denied"),
             ConnectorErrorKind::General => write!(f, "general error"),
             ConnectorErrorKind::Custom => write!(f, "custom error"),
@@ -604,6 +614,7 @@ impl core::error::Error for ConnectorErrorKind {
             ConnectorErrorKind::Credssp(e) => Some(e),
             ConnectorErrorKind::EntraAuth(_) => None,
             ConnectorErrorKind::Reason(_) => None,
+            ConnectorErrorKind::ServerErrorInfo { .. } => None,
             ConnectorErrorKind::AccessDenied => None,
             ConnectorErrorKind::Custom => None,
             ConnectorErrorKind::General => None,
