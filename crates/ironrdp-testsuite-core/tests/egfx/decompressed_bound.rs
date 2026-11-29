@@ -32,6 +32,18 @@ fn compressed_multipart(count: u16, len: usize) -> Vec<u8> {
     message
 }
 
+/// Whether `error`'s source chain holds a ZGFX error matching `refusal`.
+fn caused_by_zgfx(error: &(dyn core::error::Error + 'static), refusal: impl Fn(&ZgfxError) -> bool) -> bool {
+    let mut source = Some(error);
+    while let Some(error) = source {
+        if error.downcast_ref::<ZgfxError>().is_some_and(&refusal) {
+            return true;
+        }
+        source = error.source();
+    }
+    false
+}
+
 // oracle: mutant the decompressor ignoring the configured segment bound
 #[test]
 fn a_segment_up_to_the_configured_segment_bound_decompresses() {
@@ -110,14 +122,33 @@ fn uncompressed_segments_past_the_configured_message_bound_are_refused() {
 #[test]
 fn the_graphics_pipeline_client_applies_the_configured_bounds() {
     let mut client = GraphicsPipelineClient::new(Box::new(Sink), None).with_max_decompressed_message_bytes(MIB);
+    let Err(error) = client.process(0, &compressed_multipart(2, MIB)) else {
+        panic!("a 2 MiB message past a 1 MiB message bound");
+    };
     assert!(
-        client.process(0, &compressed_multipart(2, MIB)).is_err(),
-        "a 2 MiB message past a 1 MiB message bound"
+        caused_by_zgfx(
+            &error,
+            |e| matches!(e, ZgfxError::MultipartTotalExceedsBudget { budget, .. } if *budget == MIB)
+        ),
+        "got {error:?}"
     );
 
     let mut client = GraphicsPipelineClient::new(Box::new(Sink), None).with_max_decompressed_segment_bytes(MIB);
+    let Err(error) = client.process(0, &compressed_single(MIB + 1)) else {
+        panic!("a segment past a 1 MiB segment bound");
+    };
     assert!(
-        client.process(0, &compressed_single(MIB + 1)).is_err(),
-        "a segment past a 1 MiB segment bound"
+        caused_by_zgfx(
+            &error,
+            |e| matches!(e, ZgfxError::SegmentDecompressedSizeExceedsLimit { limit, .. } if *limit == MIB)
+        ),
+        "got {error:?}"
     );
+
+    // Control: under the default bounds the same message passes the decompressor and fails only to decode as PDUs.
+    let mut client = GraphicsPipelineClient::new(Box::new(Sink), None);
+    let Err(error) = client.process(0, &compressed_multipart(2, MIB)) else {
+        panic!("0xAB bytes are no GFX PDU");
+    };
+    assert!(!caused_by_zgfx(&error, |_| true), "got {error:?}");
 }
