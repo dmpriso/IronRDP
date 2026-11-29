@@ -32,6 +32,27 @@ fn compressed_multipart(count: u16, len: usize) -> Vec<u8> {
     message
 }
 
+/// A multipart message: an uncompressed segment of `first` bytes, then `count` compressed segments each expanding to
+/// `len` bytes.
+fn uncompressed_then_compressed_multipart(first: usize, count: u16, len: usize) -> Vec<u8> {
+    let compressed = Compressor::new().compress(&vec![0xAB; len]).expect("compress");
+    let total = u32::try_from(first + len * usize::from(count)).expect("total fits u32");
+    let mut message = vec![0xE1]; // MULTIPART
+    message.extend_from_slice(&(count + 1).to_le_bytes());
+    message.extend_from_slice(&total.to_le_bytes());
+    let size = u32::try_from(first + 1).expect("segment size fits u32");
+    message.extend_from_slice(&size.to_le_bytes());
+    message.push(0x04); // RDP8, uncompressed
+    message.extend(core::iter::repeat_n(0xCD, first));
+    for _ in 0..count {
+        let size = u32::try_from(compressed.len() + 1).expect("segment size fits u32");
+        message.extend_from_slice(&size.to_le_bytes());
+        message.push(0x24); // RDP8 compressed
+        message.extend_from_slice(&compressed);
+    }
+    message
+}
+
 /// Whether `error`'s source chain holds a ZGFX error matching `refusal`.
 fn caused_by_zgfx(error: &(dyn core::error::Error + 'static), refusal: impl Fn(&ZgfxError) -> bool) -> bool {
     let mut source = Some(error);
@@ -116,6 +137,26 @@ fn uncompressed_segments_past_the_configured_message_bound_are_refused() {
         .decompress(&wrap_uncompressed(&vec![0xAB; MIB + 1]), &mut output)
         .expect_err("one byte past the bound");
     assert!(output.len() <= MIB);
+}
+
+// oracle: mutant the decompressor growing the output by amortized doubling past the message bound
+#[test]
+fn the_output_capacity_stays_within_the_configured_message_bound() {
+    const BOUND: usize = 4 * MIB;
+    // The odd-sized first segment sets the capacity; doubling from it reaches 4,000,004 and next 8,000,008, past the
+    // bound, while the message's 4,150,001 bytes stay within it.
+    let message = uncompressed_then_compressed_multipart(1_000_001, 7, 450_000);
+    let mut decompressor = Decompressor::new().with_max_message_bytes(BOUND);
+    let mut output = Vec::new();
+    decompressor
+        .decompress(&message, &mut output)
+        .expect("a message within the bound");
+    assert_eq!(output.len(), 4_150_001);
+    assert!(
+        output.capacity() <= BOUND,
+        "capacity {} past the bound",
+        output.capacity()
+    );
 }
 
 // oracle: mutant the client ignoring the configured bounds
