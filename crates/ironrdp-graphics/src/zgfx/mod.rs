@@ -96,7 +96,7 @@ impl Decompressor {
     /// Refuse a message, single or multipart, whose decompressed output would exceed `max_bytes`.
     ///
     /// The default is 256 MiB.
-    /// The output never grows past the bound: a refused message leaves at most `max_bytes` in it.
+    /// Neither the output's length nor its capacity grows by more than `max_bytes` during a message, refused or not.
     #[must_use]
     pub fn with_max_message_bytes(mut self, max_bytes: usize) -> Self {
         self.max_message_bytes = max_bytes;
@@ -176,6 +176,7 @@ impl Decompressor {
                     });
                 }
                 self.history.write_all(segment.data)?;
+                reserve_within(output, segment.data.len(), output.len().saturating_add(limit));
                 output.extend_from_slice(segment.data);
 
                 Ok(segment.data.len())
@@ -218,6 +219,8 @@ impl Decompressor {
         bits = &bits[..bit_count];
         let mut bits = Bits::new(bits);
         let mut bytes_written = 0;
+        // The output's capacity grows no further than this segment may fill it.
+        let ceiling = output.len().saturating_add(limit);
 
         while !bits.is_empty() {
             // Token prefix lookup uses bit-budget-aware indexing so a truncated
@@ -252,6 +255,7 @@ impl Decompressor {
                         .load_be::<u8>();
 
                     self.history.write_u8(value)?;
+                    reserve_within(output, 1, ceiling);
                     output.push(value);
                     bytes_written += 1;
                 }
@@ -259,6 +263,7 @@ impl Decompressor {
                     self.history
                         .write_u8(literal_value)
                         .expect("circular buffer does not fail");
+                    reserve_within(output, 1, ceiling);
                     output.push(literal_value);
                     bytes_written += 1;
                 }
@@ -305,6 +310,17 @@ impl Decompressor {
 impl Default for Decompressor {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Make room for `additional` more bytes in `output` without letting its capacity grow past `ceiling`.
+///
+/// `Vec`'s own growth at least doubles the capacity, so near a bound it would allocate up to twice the bound.
+fn reserve_within(output: &mut Vec<u8>, additional: usize, ceiling: usize) {
+    let needed = output.len().saturating_add(additional);
+    if needed > output.capacity() {
+        let grown = output.capacity().saturating_mul(2).max(needed).min(ceiling.max(needed));
+        output.reserve_exact(grown - output.len());
     }
 }
 
@@ -403,6 +419,11 @@ fn read_unencoded_bytes(
     let unencoded_bits = unencoded_bits.to_bitvec();
     let unencoded_bytes = unencoded_bits.as_raw_slice();
     history.write_all(unencoded_bytes)?;
+    reserve_within(
+        output,
+        unencoded_bytes.len(),
+        output.len().saturating_add(max_remaining),
+    );
     output.extend_from_slice(unencoded_bytes);
 
     Ok(unencoded_bytes.len())
@@ -473,6 +494,7 @@ fn read_encoded_bytes(
     }
 
     let output_length = output.len();
+    reserve_within(output, length, output_length.saturating_add(max_remaining));
     history.read_with_offset(distance, length, output)?;
     history
         .write_all(&output[output_length..])

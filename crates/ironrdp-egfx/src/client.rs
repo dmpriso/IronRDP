@@ -589,8 +589,8 @@ impl GraphicsPipelineClient {
 
     /// Refuse a channel message whose ZGFX-decompressed output would exceed `max_bytes`.
     ///
-    /// The default is 256 MiB. A message past the bound fails processing with an error, and the decompressed output
-    /// never grows past it.
+    /// The default is 256 MiB. A message past the bound fails processing with an error, and the decompressed output's
+    /// length and capacity never grow past it.
     #[must_use]
     pub fn with_max_decompressed_message_bytes(mut self, max_bytes: usize) -> Self {
         self.decompressor = self.decompressor.with_max_message_bytes(max_bytes);
