@@ -217,7 +217,7 @@ The superagent repository takes the crates from a git submodule at `third_party/
 1. Add upstream once, for fetching only:
    `git remote add upstream https://github.com/Devolutions/IronRDP.git` and `git remote set-url --push upstream no-push`.
 2. `git fetch upstream`, then on `superagent`: `git merge upstream/master`.
-3. A change upstream has released is dropped at this merge: resolve the merge in favour of upstream's version of it (take theirs in its files), check that no remainder of our commit is left (`git diff upstream/master superagent` shows only the other changes), and remove its row above.
+3. A change upstream has released is dropped at this merge: resolve the merge in favour of upstream's side in that change's hunks only (several changes share files, so keep ours in the other hunks), check that `git diff upstream/master superagent` shows no remainder of it and still shows each remaining row's change, and remove its row above.
 4. Run IronRDP's checks on the result: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --features helper,__bench --locked -- -D warnings`, `cargo test --workspace --locked`, and the fuzz build, `cargo +nightly fuzz build` in `fuzz/` (as `cargo xtask fuzz run` does on Linux).
 5. Push `superagent` to `origin`.
 6. Rebase each pull request branch that is still open onto `upstream/master` and push it.
